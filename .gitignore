@@ -22,6 +22,8 @@ output/
 data/**/*.csv
 data/**/*.xlsx
 data/**/*.xls
+data/silver/
+data/gold/
 
 # ─── Python ──────────────────────────────────────────────────────────────────
 __pycache__/
