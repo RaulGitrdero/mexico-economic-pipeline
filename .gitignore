@@ -1,6 +1,7 @@
 # ─── Datos crudos y procesados ───────────────────────────────────────────────
 data/raw/
 data/clean/
+data/enoe/
 output/
 
 # Excepciones: mantener los directorios vacíos en git
@@ -21,6 +22,8 @@ output/
 data/**/*.csv
 data/**/*.xlsx
 data/**/*.xls
+data/silver/
+data/gold/
 
 # ─── Python ──────────────────────────────────────────────────────────────────
 __pycache__/
