@@ -1,193 +1,65 @@
-# Arquitectura del Pipeline
+# Arquitectura del pipeline
 
-**Proyecto:** Mexico Economic Pipeline  
-**Stack:** Python 3.10 · PySpark 3.5 · Parquet  
-**Patrón:** Medallion Architecture (Bronce → Plata → Oro)
+El proyecto procesa microdatos de la ENOE y series económicas públicas de México con Python, PySpark y Parquet. El flujo se organiza en tres capas: Bronce para la ingesta, Plata para la limpieza y la integración, y Oro para los indicadores que utiliza el análisis de la Actividad 12.
 
----
+## Flujo de datos
 
-## Visión general
+```mermaid
+flowchart TD
+    B["Bronce · ENOE, INPC, IGAE y SHCP"]
+    P["Plata · Panel ENOE–INPC"]
+    I["Plata · Serie IGAE preparada"]
+    G["Oro · Tablas analíticas"]
+    A["Consumo · Consultas y visualizaciones"]
 
-El pipeline procesa cuatro fuentes de datos públicas de México —ENOE, IGAE, INPC y SHCP— y las integra en una capa analítica unificada que permite responder preguntas sobre la relación entre empleo, actividad económica, inflación y finanzas públicas en el período 2005–2026.
-
-```
-┌──────────────────────────────────────────────────────────────────────┐
-│                        CAPA BRONCE (raw)                             │
-│   data/raw/                                                          │
-│   ├── enoe/parquet/   ← CSV descomprimido → Parquet por período      │
-│   ├── igae/parquet/   ← XLSX transformado → Parquet long-format      │
-│   ├── inpc/parquet/   ← CSV mensual → Parquet                        │
-│   └── shcp/parquet/   ← CSV deuda → Parquet                          │
-└──────────────────────────────────┬───────────────────────────────────┘
-                                   │ validación + normalización
-┌──────────────────────────────────▼───────────────────────────────────┐
-│                        CAPA PLATA (clean)                            │
-│   data/clean/                                                        │
-│   ├── enoe_silver/    ← 29 columnas seleccionadas, tipos definidos   │
-│   ├── igae_silver/    ← long format, columna trimestre agregada      │
-│   ├── inpc_silver/    ← índices normalizados, base 2018=100          │
-│   └── shcp_silver/    ← deuda consolidada en pesos                   │
-└──────────────────────────────────┬───────────────────────────────────┘
-                                   │ join temporal (anio + trimestre)
-┌──────────────────────────────────▼───────────────────────────────────┐
-│                         CAPA ORO (gold)                              │
-│   output/                                                            │
-│   └── panel_economico_laboral/                                       │
-│       └── part-*.parquet   ← Panel trimestral 2005–2026              │
-└──────────────────────────────────────────────────────────────────────┘
+    B -->|ENOE e INPC| P
+    B -->|IGAE| I
+    P --> G
+    I --> G
+    G --> A
 ```
 
----
+La SHCP se procesa en Bronce. Su serie queda disponible como producto de ingesta y está fuera de las tablas analíticas de la Actividad 12.
 
-## Capas del pipeline
+## Bronce — Ingesta
 
-### Bronce — Ingesta cruda
+Los notebooks de ingesta leen los archivos de origen y generan salidas en Parquet. Esta capa conserva los datos necesarios para repetir las transformaciones posteriores.
 
-**Propósito:** Leer los datos originales tal como los publica la fuente, convertirlos al formato Parquet binario y almacenarlos sin modificar su contenido semántico.
+| Fuente | Datos procesados | Uso en el flujo |
+| --- | --- | --- |
+| ENOE | Microdatos laborales y sociodemográficos | Base del análisis de empleo e ingreso laboral. |
+| INPC | Serie mensual de precios al consumidor | Deflactación del ingreso laboral. |
+| IGAE | Serie mensual de actividad económica | Contexto macroeconómico para el análisis. |
+| SHCP | Series de finanzas públicas | Salida de ingesta en Bronce. |
 
-| Notebook | Fuente | Entrada | Salida |
-|----------|--------|---------|--------|
-| `01_ingesta_enoe.ipynb` | ENOE | 85 ZIPs (CSV) | Parquet por período |
-| `02_ingesta_igae.ipynb` | IGAE | `IGAE_2.xlsx` | Parquet long-format |
-| `03_ingesta_inpc.ipynb` | INPC | CSV mensual | Parquet mensual |
-| `04_ingesta_shcp.ipynb` | SHCP | 2 CSV históricos | Parquet consolidado |
+Consulta la [documentación de fuentes](fuentes.md) para ver la cobertura y el alcance de cada conjunto de datos.
 
-**Consideraciones de ENOE:**
-- 85 períodos, 3 patrones de nombre de archivo (ver `docs/fuentes.md`)
-- 2 tablas utilizadas por ZIP: `COE1` (ocupación) + `SDEM` (sociodemográfico)
-- JOIN interno COE1 ↔ SDEM por 13 columnas de llave compuesta
-- Encoding: `latin1` universal; BOM detectado y eliminado en 2017
-- Columnas renombradas entre eras: `ent`→`cve_ent`, `fac`→`fac_tri` (2023+)
+## Plata — Limpieza e integración
 
-**Consideraciones de IGAE:**
-- Archivo en formato wide (un período por columna) → `melt()` a long format
-- Resultado: 4 actividades × N períodos mensuales
+1. Se seleccionan las variables de la ENOE, se homologan nombres y tipos entre periodos y se aplican las reglas de limpieza y validación.
+2. Se prepara el INPC para integrarlo con la ENOE por año y trimestre. El índice de precios permite expresar los ingresos nominales en pesos constantes.
+3. Se escribe el panel integrado en `data/silver/panel_enoe_inpc/`.
+4. Se prepara la serie del IGAE para su uso en el análisis de actividad económica.
 
----
+El panel de Plata conserva la granularidad de los registros laborales de la ENOE. El año y el trimestre funcionan como llave para incorporar el índice de precios del periodo.
 
-### Plata — Limpieza y normalización
+## Oro — Tablas analíticas
 
-**Propósito:** Aplicar transformaciones para garantizar calidad, consistencia de tipos y homologación entre períodos.
+La construcción de Oro reutiliza el panel de Plata y las series macroeconómicas preparadas. Las tablas se escriben en `data/gold/` y contienen los agregados que utiliza el análisis de la Actividad 12.
 
-**Notebook principal:** `06_transformacion.ipynb`  
-**Módulos reutilizables:** `src/transformacion/normalizar.py`
+Entre los indicadores analizados están el ingreso laboral real y la brecha salarial por sexo. El IGAE aporta el contexto para comparar indicadores laborales con la evolución de la actividad económica.
 
-Transformaciones aplicadas a cada fuente:
+## Consumo analítico
 
-| Transformación | ENOE | IGAE | INPC | SHCP |
-|---------------|------|------|------|------|
-| Cast de tipos | ✅ | ✅ | ✅ | ✅ |
-| Normalizar nombres de columnas | ✅ | — | — | — |
-| Eliminar duplicados | ✅ | ✅ | ✅ | ✅ |
-| Agregar `anio` + `trimestre` | ✅ | ✅ | ✅ | ✅ |
-| Melt wide→long | — | ✅ | — | — |
-| Deflactar (ingreso real) | ✅ | — | — | — |
-| Conversión moneda externa | — | — | — | ✅ |
+El notebook de análisis lee las tablas Parquet de Oro y genera las consultas, comparaciones, correlaciones y visualizaciones de la Actividad 12. Si las tablas ya están generadas, se puede ejecutar el notebook de análisis directamente.
 
-**Función central de normalización ENOE** (en `src/ingesta/enoe.py`):
+## Orden de ejecución
 
-```python
-def fix_df(df: DataFrame) -> DataFrame:
-    """Normaliza nombres de columna entre eras (2005–2026)."""
-    renames = {
-        "cve_ent": "ent",
-        "fac_tri": "fac",
-        "cve_loc": "loc",
-        "cve_mun": "mun",
-        "cve_ageb": "ageb",
-    }
-    for old, new in renames.items():
-        if old in df.columns and new not in df.columns:
-            df = df.withColumnRenamed(old, new)
-    return df
-```
+1. Ejecutar la ingesta de las fuentes requeridas.
+2. Limpiar los microdatos de la ENOE y preparar las series económicas.
+3. Generar el panel ENOE–INPC en Plata.
+4. Construir las tablas analíticas en Oro.
+5. Ejecutar el notebook de consumo.
 
----
-
-### Oro — Integración
-
-**Propósito:** Construir el panel analítico unificado mediante JOINs temporales entre las cuatro fuentes.
-
-**Notebook principal:** `07_integracion.ipynb`  
-**Módulo:** `src/integracion/joins.py`
-
-**Llave de integración temporal:**
-
-```python
-# Todas las fuentes deben tener estas dos columnas antes del JOIN
-df = df.withColumn("anio", F.lit(year).cast("int"))
-df = df.withColumn("trimestre", F.lit(quarter).cast("int"))  # 1, 2, 3, 4
-```
-
-**Estrategia de agregación mensual → trimestral:**
-
-| Fuente | Meses en trimestre | Estrategia |
-|--------|--------------------|------------|
-| IGAE | 3 (ene-mar, abr-jun, ...) | Promedio del índice |
-| INPC | 3 | Valor del último mes del trimestre |
-| SHCP | 3 | Saldo al cierre del trimestre |
-
-**Esquema del panel final (Parquet oro):**
-
-```
-anio            int       Año calendario
-trimestre       int       1–4
-ent             int       Entidad federativa (1–32)
-n_trabajadores  long      Total ocupados (expandido por fac)
-ingreso_real    double    Ingreso promedio deflactado (pesos 2018)
-tasa_informal   double    % trabajadores sin seguridad social
-hrsocup_prom    double    Horas trabajadas promedio semanal
-igae_total      double    Índice IGAE total (base 2018=100)
-igae_secundario double    Índice actividades secundarias
-inpc_general    double    INPC general (base 2018=100)
-inflacion_anual double    Variación anual del INPC (%)
-deuda_pib_pct   double    Deuda pública / PIB (%)
-```
-
----
-
-## Flujo de dependencias entre notebooks
-
-```
-01_ingesta_enoe ──┐
-02_ingesta_igae ──┤
-03_ingesta_inpc ──┼──► 05_validacion ──► 06_transformacion ──► 07_integracion ──► 08_analisis
-04_ingesta_shcp ──┘
-```
-
-Cada notebook de ingesta es **independiente** y puede ejecutarse en paralelo. La validación (`05`) requiere que al menos una fuente esté lista; la transformación (`06`) requiere las cuatro.
-
----
-
-## Configuración de Spark
-
-Parámetros recomendados para ejecución local:
-
-```python
-from pyspark.sql import SparkSession
-
-spark = (
-    SparkSession.builder
-    .appName("mexico-economic-pipeline")
-    .master("local[*]")
-    .config("spark.driver.memory", "4g")
-    .config("spark.sql.shuffle.partitions", "8")
-    .config("spark.sql.parquet.compression.codec", "snappy")
-    .getOrCreate()
-)
-spark.sparkContext.setLogLevel("WARN")
-```
-
-> En máquinas con ≥16 GB RAM, subir `spark.driver.memory` a `8g` para procesar todos los períodos ENOE en un solo job.
-
----
-
-## Particionamiento del Parquet
-
-- **Bronce:** sin partición (un archivo por período)
-- **Plata ENOE:** particionado por `anio` → lectura eficiente por año
-- **Oro (panel):** particionado por `anio` → consultas por año sin scan completo
-
-```python
-df.write.partitionBy("anio").parquet("data/clean/enoe_silver/")
+Consulta el [README del proyecto](../README.md) para acceder a los notebooks, las instrucciones de ejecución y los resultados. La [evidencia de la Actividad 11](evidencia_pipeline.md) documenta el flujo de ingesta, limpieza e integración.
 ```
