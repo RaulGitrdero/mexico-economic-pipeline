@@ -188,3 +188,21 @@ La granularidad temporal es el punto crítico del JOIN entre fuentes:
 df = df.withColumn("anio", F.lit(year))
 df = df.withColumn("trimestre", F.lit(quarter))  # 1, 2, 3, 4
 ```
+### Fuente adicional candidata — Puestos de trabajo afiliados al IMSS
+
+El Instituto Mexicano del Seguro Social publica registros mensuales de puestos
+de trabajo afiliados desde julio de 1997. Entre las variables disponibles están
+la entidad, el sexo, el sector económico, el tipo de empleo y el salario base
+de cotización. La información se consulta en el [portal de Datos Abiertos del IMSS](https://datos.imss.gob.mx/).
+
+Su uso potencial es contrastar la evolución del empleo registrado ante el
+IMSS con la ocupación formal estimada por la ENOE, comparando variaciones en
+períodos trimestrales equivalentes. El INPC también podría utilizarse para
+expresar el salario base de cotización en términos reales y estudiar su
+evolución como una serie independiente.
+
+Se seleccionó la ENOE para el pipeline porque permite analizar ingresos y
+características de las personas ocupadas en el empleo formal e informal.
+El IMSS quedó como fuente complementaria: sus registros cuentan puestos
+afiliados, mientras que la ENOE estima personas ocupadas. Por esa diferencia,
+los datos del IMSS se aprovecharían en una comparación agregada de tendencias.
